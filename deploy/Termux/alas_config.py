@@ -337,6 +337,36 @@ def _stage_sort_key(name):
     return (_STAGE_PREFIX_ORDER.get(prefix, 99), int(num) if num else 0)
 
 
+_CAPSULE_CACHE = {}
+
+
+def capsule_rerun_events(event):
+    """
+    轻量复刻（Capsule Rerun，官方叫「自选轻量复刻」，如 event_20261203_cn）自己没有地图文件，
+    真正的关卡来自 campaign_base.py 里 CAPSULE_RERUN_EVENTS 列出的那一串历史活动。
+    上游 20261204 才加的这套逻辑（module/event/capsule_rerun.py），
+    所以这里也要跟着认：目录里没关卡不等于活动选错了。
+    """
+    if event in _CAPSULE_CACHE:
+        return _CAPSULE_CACHE[event]
+    result = []
+    path = os.path.join(BASE, "campaign", event, "campaign_base.py")
+    try:
+        src = open(path, encoding="utf-8").read()
+    except OSError:
+        _CAPSULE_CACHE[event] = result
+        return result
+    if "CAPSULE_RERUN_EVENTS" in src:
+        result = re.findall(r"['\"](event_\d{8}_cn)['\"]", src)
+    _CAPSULE_CACHE[event] = result
+    return result
+
+
+def is_capsule_rerun(event):
+    """这个活动目录是不是「自选轻量复刻」容器"""
+    return bool(capsule_rerun_events(event))
+
+
 def _scan_event_stages(event):
     """
     某个活动里 ALAS 真正带了地图文件的关卡 = 该活动目录下的 .py 文件名。
@@ -367,6 +397,15 @@ def _scan_event_stages(event):
         if not re.match(r"(sp|a|b|c|d|t|ht|ts)\d*$", base):
             continue
         stages.append(base)
+    if not stages:
+        # 自选轻量复刻容器没有自己的地图，把候选复刻活动的关卡取并集：
+        # 老活动 A1~A3/B1~B3/C1~C3/D1~D3 + SP，新一点的是 T1~T6 + HT1~HT4 + SP。
+        seen = set()
+        for folder in capsule_rerun_events(event):
+            for s in _scan_event_stages(folder):
+                if s not in seen:
+                    seen.add(s)
+                    stages.append(s.lower())
     stages.sort(key=_stage_sort_key)
     return [s.upper() for s in stages]
 

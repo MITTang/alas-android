@@ -46,6 +46,11 @@ KEEP = [
     "config/alas.json",
     "config/screen_adapt.json",
     "deploy.yaml",
+    # 移植层改写过的 module 文件，被上游 zip 覆盖会直接让真机跑不起来（分辨率换算/触控/截图都在这）
+    "module/device/control.py",
+    "module/device/screen_adapt.py",
+    "module/device/screenshot.py",
+    "module/webui/fastapi.py",
 ]
 
 

@@ -80,6 +80,15 @@ def main():
     print(f"[ALAS] 准备运行任务：{task}", flush=True)
     alas = AzurLaneAutoScript(config_name="alas")
 
+    # 必须把配置绑定到具体任务，否则 config 停在默认的 Alas/General 块：
+    # 那样 alas.event() 读到的 Campaign_Event 是「Alas」块里的主线（campaign_main / 某关），
+    # 表现就是明明点了活动图，日志却去跑主线。
+    command = inflection.camelize(task)
+    try:
+        alas.config.init_task(command)
+    except Exception as e:
+        print(f"[ALAS] 绑定任务 {command} 失败：{e}", flush=True)
+
     # 活动图开跑前先把「是哪张活动、打哪一关」打进日志。
     # PC 端 WebUI 的活动任务标题就是活动中文名（飓风与雾霭回廊），
     # 手机端原来只有一句 "Campaign run: event=event_20261022_cn" 这种英文原文，
