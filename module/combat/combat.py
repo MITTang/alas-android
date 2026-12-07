@@ -142,6 +142,8 @@ class Combat(Level, HPBalancer, Retirement, SubmarineCall, CombatAuto, CombatMan
             return PAUSE_Ritual
         if PAUSE_Bullet.match_template_color(self.device.image, offset=(10, 10)):
             return PAUSE_Bullet
+        if PAUSE_Angel.match_template_color(self.device.image, offset=(10, 10)):
+            return PAUSE_Angel
         return False
 
     def handle_combat_quit(self, offset=(20, 20), interval=3):
@@ -207,6 +209,10 @@ class Combat(Level, HPBalancer, Retirement, SubmarineCall, CombatAuto, CombatMan
             return True
         if QUIT_Ritual.match_luma(self.device.image, offset=offset):
             self.device.click(QUIT_Ritual)
+            timer.reset()
+            return True
+        if QUIT_Angel.match_luma(self.device.image, offset=offset):
+            self.device.click(QUIT_Angel)
             timer.reset()
             return True
         return False
@@ -364,12 +370,13 @@ class Combat(Level, HPBalancer, Retirement, SubmarineCall, CombatAuto, CombatMan
 
         return False
 
-    def combat_execute(self, auto='combat_auto', submarine='do_not_use', drop=None):
+    def combat_execute(self, auto='combat_auto', submarine='do_not_use', drop=None, expected_end=None):
         """
         Args:
             auto (str): ['combat_auto', 'combat_manual', 'stand_still_in_the_middle', 'hide_in_bottom_left']
             submarine (str): ['do_not_use', 'hunt_only', 'every_combat']
             drop (DropImage):
+            expected_end (callable):
         """
         logger.info('Combat execute')
         self.submarine_call_reset()
@@ -410,6 +417,9 @@ class Combat(Level, HPBalancer, Retirement, SubmarineCall, CombatAuto, CombatMan
                 continue
 
             # End
+            if expected_end is not None:
+                if expected_end():
+                    break
             if self.handle_battle_status(drop=drop) \
                     or self.handle_get_items(drop=drop):
                 break
