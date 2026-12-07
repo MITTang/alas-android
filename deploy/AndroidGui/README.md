@@ -1154,3 +1154,74 @@ Scheduler: Start task `Restart`
 APP 任务页：点按钮 → 二次确认 → toast「已重置 58 个任务 · 调度器已按新时间重排」，
 队列里每一行的「下次」同步刷成 12:44。
 
+
+## 本轮：活动图显示活动名称（对标 PC 版 WebUI）
+
+用户反馈「我打活动图时，没有像 PC 端那样显示活动的名称」。查下来这是两层缺一：
+PC 版的活动任务是 `Campaign.Event`（哪张活动，下拉里显示 `飓风与雾霭回廊` 这种中文名）
++ `Campaign.Name`（这张活动里的第几张图，`T6` / `D3` 这种），手机端只有第二层。
+
+### 活动名从哪来（不是自己编的表）
+
+`module/config/i18n/zh-CN.json` 的 `Campaign.Event` 就是 PC 版那张下拉的文案：
+
+```json
+"event_20261022_cn": "飓风与雾霭回廊",
+"event_20260908_cn":  "幽影迷城",
+"campaign_main":      "主线图"
+```
+
+`alas_config.py` 直接读这一份（`_load_event_names`），读不到退回 `campaign/Readme.md`
+的表格，再退回目录名。复刻活动会让两个目录共用一个中文名（`北境序曲`），
+这种情况下拉里自动补日期：`北境序曲 · 20210225`。
+
+### 改了什么
+
+- `alas_config.py`
+  - `event_label_list()` / `event_from_label()`：界面上显示中文名，写回配置前还原成目录名。
+    `common` 和 `dump` 里 `Campaign.Event` 的 `value` 都换成中文名，原值放在 `raw` 里备查。
+  - `maininfo` 增补 `event` / `event_name` / `event_stage` / `event_stages` / `events`
+    （一次 proot 就把首页卡片和换活动的候选表都带回）。
+  - 新指令 `eventinfo`（换完活动重读关卡列表）、`setevent <中文名|目录名>`
+    （写活动名 + 把对不上的关卡自动修成新活动的第一张图，一条指令一个状态，
+    不会留下「新活动 + 旧 D3」这种必然失败中间态）。
+  - `check_stage` 的报错改成用中文名：`活动「飓风与雾霭回廊」里没有 C1。它支持：T1, T2, ...`。
+- `MainActivity`
+  - 控制台首页新增「活动图」卡：`活动图 · 正在打`（中文名，点开换活动）、
+    `活动图 · 打哪一关`（只列这张活动真实存在的关卡）。参数页顶部同样放一份。
+  - 参数页「活动图」分组里那两项被跳过，避免和卡片重复。
+  - 任务页挂机队列里的「活动图」行副标题变成 `飓风与雾霭回廊 · T6 · 间隔 0 分 · 下次 15:36`。
+  - 「单次执行」新增第一项 `活动图`（副标题同样是活动名 + 关卡），以前只能靠调度器跑。
+- `alas_cli.py`：活动任务开跑前先打一行
+  `[ALAS] 活动图：飓风与雾霭回廊 · T6  (event_20261022_cn)`，日志里不再只有英文目录名。
+
+### 顺带查出的一次真故障
+
+验收时抓到用户手机的 `Event.Campaign.Name = "C1"`，而 `event_20261022_cn` 只有
+`T1~T6 + SP` —— 这正是日志里那行 `CRITICAL ... Request human takeover` 的来源
+（ALAS 找不到地图文件直接中止）。已改成 `T6`，并确认 `set Event.Campaign.Name C1`
+现在会被拦下：`ERROR: 活动「飓风与雾霭回廊」里没有 C1。它支持：T1, T2, T3, T4, T5, T6, SP`。
+
+### 真机验收（2026-12-07）
+
+```
+$ c_config.sh eventinfo
+{"event": "event_20261022_cn", "event_name": "飓风与雾霭回廊", "event_stage": "T6",
+ "event_stages": ["T1","T2","T3","T4","T5","T6","SP"], "events": [...83 个...]}
+
+$ c_config.sh setevent 幽影迷城
+{"ok": true, "event": "event_20260908_cn", "event_name": "幽影迷城", "old": "event_20261022_cn",
+ "event_stage": "A1", "event_stages": ["A1","A2","A3","B1",...],
+ "note": "Event 换到「幽影迷城」后没有 T6，已自动改成 A1"}
+
+$ c_config.sh set Event.Campaign.Event 幽影迷城      # 参数页里选中文名走的就是这条
+{"ok": true, "path": "Event.Campaign.Event", "old": "event_20261022_cn", "new": "event_20260908_cn", ...}
+```
+
+APP 实测：首页卡片显示「飓风与雾霭回廊 / T6」；换活动弹窗 83 项中文名、当前项已选中；
+换关卡弹窗只列 `T1~T6 + SP`；切到幽影迷城后卡片变「幽影迷城 / A1」、关卡列表变 `A1~D3 + SP`；
+任务页队列行显示 `飓风与雾霭回廊 · T6`。验收后配置已还原成 `event_20261022_cn` + `T6`。
+
+构建：Temp 里的 SDK 被清过，按 `build.ps1` 的注释重新拼了一套
+（build-tools r34 + platform-34-ext7 的 android.jar + drawerlayout/core 的 AAR res），
+`BUILD OK: AlasConsole.apk (599 KB)`，同签名覆盖安装。

@@ -218,6 +218,29 @@ public class MainActivity extends Activity {
     private TextView tvStopHome = null;
     private TextView tvStopParam = null;
 
+    // -------------------------------------------------- 活动图（对应 PC 端 Event）
+    /**
+     * PC 端 WebUI 的「活动名」下拉显示的是活动中文名（飓风与雾霭回廊），
+     * 不是配置里那个 event_20261022_cn。手机端原来根本没有这一层，
+     * 打活动图时看不出自己在打哪张活动 —— 这几个字段就是补这件事。
+     *
+     * curEvent     配置里的目录名（event_20261022_cn），写盘用
+     * curEventName 界面显示的中文名（含重名时的日期后缀）
+     * curEventStage当前在打这张活动的哪一关（T6 / D3 这种）
+     * curEventStages 这张活动真实存在的关卡列表，换关卡时给列表用
+     */
+    private String curEvent = "";
+    private String curEventName = "";
+    private String curEventStage = "";
+    private List<String> curEventStages = new ArrayList<String>();
+    /** 换活动下拉的两份表：显示行 / 对应目录名 */
+    private String[] evLabels = new String[0];
+    private String[] evIds = new String[0];
+    private TextView tvEventNameHome = null;
+    private TextView tvEventNameParam = null;
+    private TextView tvEventStageHome = null;
+    private TextView tvEventStageParam = null;
+
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
@@ -752,6 +775,11 @@ public class MainActivity extends Activity {
         // ---- 当前主线关卡（首页第一眼就能看到，点一下就改） ----
         root.addView(chapterCard(true), chapterCardLp());
 
+        // ---- 活动图（PC 端叫 Event）：正在打哪张活动、打这活动的哪一关 ----
+        // 活动期玩家几乎只刷活动图，而活动是「选活动 + 选这张活动里的第几张图」
+        // 两层结构，只把关卡摆在首页（D3 这种）根本看不出是哪张活动。
+        root.addView(eventCard(true), chapterCardLp());
+
         // ---- 日志（吃掉剩余高度） ----
         root.addView(groupTitle("运行日志"));
 
@@ -1235,7 +1263,12 @@ public class MainActivity extends Activity {
         taskListBox.addView(groupTitle("单次执行 · 立即跑一次，不影响挂机队列"));
         taskListBox.addView(hint("点了之后游戏会切到前台，屏幕显示游戏画面属正常。"));
         LinearLayout card3 = card();
+        // 活动图的副标题写清楚「哪张活动 + 哪一关」，不然点下去也不知道会跑什么
+        String evDesc = curEventName.length() > 0
+                ? (curEventName + (curEventStage.length() > 0 ? " · " + curEventStage : ""))
+                : "当前活动的那一关";
         String[][] oneshot = {
+                {"活动图", evDesc, "event"},
                 {"日常收菜", "石油 金币 经验 任务奖励", "reward"},
                 {"委托", "按过滤器收取并重新派发", "commission"},
                 {"科研", "解析并开始新项目", "research"},
@@ -1327,6 +1360,12 @@ public class MainActivity extends Activity {
         String desc;
         if (on) {
             desc = "间隔 " + success + " 分 · 下次 " + shortTime(next);
+            // 活动图这一行必须带活动名：队列里只写「活动图」根本看不出在哪张活动上
+            if ("Event".equals(block) && curEventName.length() > 0) {
+                desc = curEventName
+                        + (curEventStage.length() > 0 ? " · " + curEventStage : "")
+                        + " · " + desc;
+            }
         } else {
             desc = command;
         }
@@ -1498,6 +1537,214 @@ public class MainActivity extends Activity {
     }
 
     /**
+     * 「活动图」卡：正在打哪张活动 + 打这张活动的哪一关。
+     *
+     * PC 端 WebUI 的活动任务是两层：Campaign.Event（哪张活动，显示的是
+     * 「飓风与雾霭回廊」这种中文名）和 Campaign.Name（这张活动里的第几张图，
+     * T6 / D3 这种）。手机端之前只有「关卡」没有「活动名」，
+     * 活动期一进来根本看不出自己在刷哪张活动图 —— 这张卡补的就是这一层。
+     */
+    private View eventCard(final boolean home) {
+        LinearLayout box = card();
+        box.addView(settingRowKind("活动图 · 正在打", eventNameText(), "换活动 ›",
+                home, 3, new Runnable() {
+                    public void run() { showEventPicker(); }
+                }));
+        box.addView(separator());
+        box.addView(settingRowKind("活动图 · 打哪一关", eventStageText(), "换关卡 ›",
+                home, 4, new Runnable() {
+                    public void run() { showEventStagePicker(); }
+                }));
+        return box;
+    }
+
+    /** 活动名怎么显示：中文名（重名活动带日期），没读到配置时给占位，不给空行 */
+    private String eventNameText() {
+        if (!mainLoaded && curEventName.length() == 0) return "读取中…";
+        return curEventName.length() > 0 ? curEventName : "未设置";
+    }
+
+    /** 活动关卡怎么显示：T6 / D3 这种；活动还没选时给一条横线 */
+    private String eventStageText() {
+        if (!mainLoaded && curEventStage.length() == 0) return "读取中…";
+        return curEventStage.length() > 0 ? curEventStage : "—";
+    }
+
+    /**
+     * 换活动。
+     *
+     * 列表里给的是中文活动名（跟 PC 端一样），点中的那一行对应一个目录名 evIds[i]。
+     * 第一次点的时候本地还没有列表（首页那次 maininfo 如果还没回来），
+     * 就现拉一次 eventinfo —— 它顺带把候选列表也带回来，只多起一遍 proot。
+     */
+    private void showEventPicker() {
+        if (evLabels.length == 0) {
+            toast("正在读活动列表…");
+            pool.execute(new Runnable() {
+                public void run() {
+                    final String out = cfg("eventinfo");
+                    ui.post(new Runnable() {
+                        public void run() {
+                            if (applyEventInfo(out)) {
+                                showEventPicker();
+                            } else {
+                                toast("读活动列表失败：" + brief(out));
+                            }
+                        }
+                    });
+                }
+            });
+            return;
+        }
+        int sel = -1;
+        for (int i = 0; i < evIds.length; i++) {
+            if (evIds[i].equals(curEvent)) { sel = i; break; }
+        }
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("选择活动 · 共 " + evLabels.length + " 个")
+                .setSingleChoiceItems(evLabels, sel, new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface d, int which) {
+                        d.dismiss();
+                        setEvent(evIds[which], evLabels[which]);
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    /** 换关卡：只列这张活动里真实存在的地图文件，选不到别的活动的关卡 */
+    private void showEventStagePicker() {
+        if (curEventStages.isEmpty()) {
+            toast("正在读这张活动的关卡…");
+            pool.execute(new Runnable() {
+                public void run() {
+                    final String out = cfg("eventinfo");
+                    ui.post(new Runnable() {
+                        public void run() {
+                            if (applyEventInfo(out)) showEventStagePicker();
+                            else toast("读关卡失败：" + brief(out));
+                        }
+                    });
+                }
+            });
+            return;
+        }
+        final String[] stages = curEventStages.toArray(new String[0]);
+        int sel = -1;
+        for (int i = 0; i < stages.length; i++) {
+            if (stages[i].equalsIgnoreCase(curEventStage)) { sel = i; break; }
+        }
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle(curEventName + " · 打哪一关")
+                .setSingleChoiceItems(stages, sel, new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface d, int which) {
+                        d.dismiss();
+                        setEventStage(stages[which]);
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    /**
+     * 切活动。走 setevent 这一条原子指令：写活动名 + 把对不上的关卡自动修正
+     * 成新活动的第一张图，并把这套新的关卡列表一起返回。
+     * 分开写会有中间态（新活动 + 旧的 D3），ALAS 一跑就是 Map file not found。
+     */
+    private void setEvent(final String id, final String label) {
+        if (id.equals(curEvent)) return;
+        toast("正在切到「" + label + "」…");
+        pool.execute(new Runnable() {
+            public void run() {
+                final String out = cfg("setevent " + id);
+                ui.post(new Runnable() {
+                    public void run() {
+                        if (!applyEventInfo(out)) {
+                            toast("切换失败：" + brief(out));
+                            return;
+                        }
+                        toast("已切到「" + curEventName + "」· 打 " + curEventStage
+                                + " · 想马上换图点参数页顶部「立即生效」");
+                    }
+                });
+            }
+        });
+    }
+
+    /** 换活动关卡。值就是刚点的那个，不需要重读整页 */
+    private void setEventStage(final String stage) {
+        if (stage.equalsIgnoreCase(curEventStage)) return;
+        toast("正在写入 " + stage + "…");
+        pool.execute(new Runnable() {
+            public void run() {
+                final String out = cfg("set Event.Campaign.Name " + stage);
+                ui.post(new Runnable() {
+                    public void run() {
+                        if (out != null && out.contains("\"ok\"")) {
+                            curEventStage = stage;
+                            paintMain();
+                            toast("活动图已设为 " + stage + " · 下一轮地图跑完自动换图");
+                        } else {
+                            toast("写入失败：" + brief(out));
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    /**
+     * 把 eventinfo / setevent / maininfo 返回的那一段活动信息灌进本地缓存。
+     * 三个指令的字段名是同一套（event / event_name / event_stage / event_stages / events），
+     * 所以一个解析器就够，少写一份容易走样的重复代码。
+     */
+    private boolean applyEventInfo(String out) {
+        JSONObject o = pickJson(out);
+        if (o == null) return false;
+        curEvent = o.optString("event", curEvent);
+        curEventName = o.optString("event_name", curEventName);
+        String st = o.optString("event_stage", "").trim();
+        if (st.length() > 0 && !"null".equals(st)) curEventStage = st;
+        JSONArray sarr = o.optJSONArray("event_stages");
+        if (sarr != null) {
+            curEventStages.clear();
+            for (int i = 0; i < sarr.length(); i++) curEventStages.add(sarr.optString(i));
+        }
+        JSONArray evs = o.optJSONArray("events");
+        if (evs != null && evs.length() > 0) {
+            evLabels = new String[evs.length()];
+            evIds = new String[evs.length()];
+            for (int i = 0; i < evs.length(); i++) {
+                JSONObject e = evs.optJSONObject(i);
+                evLabels[i] = e == null ? "" : e.optString("name");
+                evIds[i] = e == null ? "" : e.optString("id");
+            }
+        }
+        mainLoaded = true;
+        paintMain();
+        return true;
+    }
+
+    /**
+     * 从一段可能夹着日志行的输出里挑出 JSON 对象。
+     * c_config.sh 会在正式 JSON 前面打一两行说明，直接从开头 new JSONObject 会抛异常。
+     * 逐个 '{' 试解析：命中第一个能解析的就是它，比按行切更抗打。
+     */
+    private JSONObject pickJson(String out) {
+        if (out == null) return null;
+        String t = out.trim();
+        int i = t.indexOf('{');
+        while (i >= 0) {
+            try {
+                return new JSONObject(t.substring(i));
+            } catch (Exception e) {
+                i = t.indexOf('{', i + 1);
+            }
+        }
+        return null;
+    }
+
+    /**
      * 卡里的一行：左边「标签 / 值」上下叠，右边一个蓝色入口。
      *
      * isChapter 决定这行的值要登记到哪两个字段上（首页那份和参数页那份），
@@ -1511,7 +1758,8 @@ public class MainActivity extends Activity {
 
     /**
      * 同上，但显式指定这一行属于哪个字段：
-     * 0 = 打多少次，1 = 打哪一关，2 = 停刷条件。
+     * 0 = 打多少次，1 = 打哪一关，2 = 停刷条件，
+     * 3 = 活动是哪张，4 = 活动打哪一关。
      * 每种各有一对引用（首页 / 参数页），paintMain() 改完一次刷两处。
      */
     private View settingRowKind(final String label, final String value, final String action,
@@ -1557,6 +1805,13 @@ public class MainActivity extends Activity {
             if (home) tvChapterHome = val; else tvChapterParam = val;
         } else if (kind == 2) {
             if (home) tvStopHome = val; else tvStopParam = val;
+        } else if (kind == 3) {
+            // 活动中文名长短差很多（「春满客栈Online」这种），单行截断保住卡片高度
+            val.setMaxLines(1);
+            val.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            if (home) tvEventNameHome = val; else tvEventNameParam = val;
+        } else if (kind == 4) {
+            if (home) tvEventStageHome = val; else tvEventStageParam = val;
         } else {
             if (home) tvRunHome = val; else tvRunParam = val;
         }
@@ -1920,6 +2175,13 @@ public class MainActivity extends Activity {
         String sc = stopCondText();
         if (tvStopHome != null) tvStopHome.setText(sc);
         if (tvStopParam != null) tvStopParam.setText(sc);
+        // 活动图这张卡：活动中文名 + 这活动的关卡
+        String en = eventNameText();
+        if (tvEventNameHome != null) tvEventNameHome.setText(en);
+        if (tvEventNameParam != null) tvEventNameParam.setText(en);
+        String es = eventStageText();
+        if (tvEventStageHome != null) tvEventStageHome.setText(es);
+        if (tvEventStageParam != null) tvEventStageParam.setText(es);
     }
 
     /**
@@ -1973,6 +2235,9 @@ public class MainActivity extends Activity {
                             curStopCond = gotSc;
                         }
                         curRunCount = gotRc;
+                        // 活动图那几项一起灌（maininfo 一次就把活动名/关卡/关卡列表
+                        // 和整份活动候选都带回来了），这里不额外起 proot。
+                        applyEventInfo(out);
                         mainLoaded = true;
                         paintMain();
                     }
@@ -2101,6 +2366,9 @@ public class MainActivity extends Activity {
         // 关卡单独提一张卡放在最上面：它是改得最频繁的一项，
         // 而按任务块浏览那 1300 多项里它排得很靠后，很难找。
         paramListBox.addView(chapterCard(false));
+        // 活动图同理：活动期最常改的是「哪张活动 + 哪一关」，
+        // 一层层翻到「活动图」分组太慢，直接摆到顶部
+        paramListBox.addView(eventCard(false));
 
         // 按 group 分段，每段一张 iOS 风格卡片
         String lastGroup = "";
@@ -2119,6 +2387,9 @@ public class MainActivity extends Activity {
             // 关卡已经在顶部那张卡上了，列表里不再重复一遍，
             // 免得同一个项出现两次、改完还让人以为有两处不同的值
             if ("Main.Campaign.Name".equals(path)) continue;
+            // 活动名和活动关卡在顶部那张「活动图」卡上，列表里不再重复一遍
+            if ("Event.Campaign.Event".equals(path)) continue;
+            if ("Event.Campaign.Name".equals(path)) continue;
 
             if (!group.equals(lastGroup)) {
                 if (card != null) paramListBox.addView(card);

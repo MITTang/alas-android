@@ -80,6 +80,23 @@ def main():
     print(f"[ALAS] 准备运行任务：{task}", flush=True)
     alas = AzurLaneAutoScript(config_name="alas")
 
+    # 活动图开跑前先把「是哪张活动、打哪一关」打进日志。
+    # PC 端 WebUI 的活动任务标题就是活动中文名（飓风与雾霭回廊），
+    # 手机端原来只有一句 "Campaign run: event=event_20261022_cn" 这种英文原文，
+    # 翻日志时根本对不上现在在打什么。
+    if task.startswith("event"):
+        try:
+            sys.path.insert(0, os.path.join(BASE, "deploy", "Termux"))
+            import alas_config  # noqa: E402
+            cfg = alas_config.load()
+            block = "Event2" if task == "event2" else "Event"
+            ev = alas_config.safe_get(cfg, block + ".Campaign.Event") or ""
+            stage = alas_config.safe_get(cfg, block + ".Campaign.Name") or ""
+            print("[ALAS] 活动图：%s · %s  (%s)"
+                  % (alas_config.event_name(ev), stage, ev), flush=True)
+        except Exception as e:
+            print(f"[ALAS] 读活动名失败：{e}", flush=True)
+
     # 先确保游戏在前台主界面。ALAS 跑任务时截图抓的是屏幕本身，
     # 如果游戏在后台、屏幕上是别的应用，截图内容和预期完全不符会直接失败。
     print("[ALAS] 先把游戏切到前台并回到主界面 ...", flush=True)

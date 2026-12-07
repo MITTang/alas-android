@@ -209,6 +209,122 @@ def _scan_events():
 # 事件图（活动）入口
 EVENT_CHAPTERS = _scan_events()
 
+
+# ---------------------------------------------------------------------------
+# 活动的中文名
+#
+# PC 端 WebUI 的「活动名」下拉里显示的不是目录名 event_20261022_cn，而是
+# module/config/i18n/zh-CN.json 里 Campaign.Event 的中文名（飓风与雾霭回廊）。
+# 手机端原来直接把目录名丢给用户，玩家认不出那是哪张活动图 ——
+# 「活动图没有像 PC 端那样显示活动名称」的根因就在这里。
+# 这里读 PC 端同一份 i18n，读不到再退回 campaign/Readme.md 的表格，最后退回目录名。
+# ---------------------------------------------------------------------------
+
+def _load_event_names():
+    names = {}
+    try:
+        p = os.path.join(BASE, "module", "config", "i18n", "zh-CN.json")
+        with open(p, encoding="utf-8") as f:
+            data = json.load(f)
+        table = (data.get("Campaign") or {}).get("Event") or {}
+        for k, v in table.items():
+            if k in ("name", "help", "_info"):
+                continue
+            if isinstance(v, str) and v.strip():
+                names[k] = v.strip()
+    except Exception:
+        names = {}
+    if names:
+        return names
+    # 兜底：campaign/Readme.md 的表 | 上线日期 | 目录 | 英文名 | 中文名 | ...
+    try:
+        p = os.path.join(BASE, "campaign", "Readme.md")
+        with open(p, encoding="utf-8") as f:
+            for line in f:
+                if not line.startswith("|"):
+                    continue
+                cols = [c.strip() for c in line.strip().strip("|").split("|")]
+                if len(cols) < 4:
+                    continue
+                folder = cols[1].replace(" ", "_")
+                if not folder.startswith(("event_", "raid_", "war_archives_")):
+                    continue
+                if folder not in names and cols[3] and cols[3] != "-":
+                    names[folder] = cols[3]
+    except Exception:
+        pass
+    return names
+
+
+EVENT_NAMES = _load_event_names()
+
+
+def event_name(folder):
+    """目录名 → 中文活动名；查不到就原样返回目录名，绝不给空串"""
+    if not folder:
+        return ""
+    if folder == "campaign_main":
+        return EVENT_NAMES.get("campaign_main", "主线图")
+    return EVENT_NAMES.get(folder, folder)
+
+
+def _event_label(folder):
+    """
+    下拉列表里显示的那一行字。
+
+    复刻活动会让两个目录共用一个中文名，只给名字用户分不出是哪一个，
+    这类就在后面补上目录里的日期：飓风与雾霭回廊 · 20261022。
+    """
+    if not folder:
+        return ""
+    if folder == "campaign_main":
+        return EVENT_NAMES.get("campaign_main", "主线图")
+    name = EVENT_NAMES.get(folder, folder)
+    same = [f for f in EVENT_CHAPTERS if EVENT_NAMES.get(f, f) == name]
+    if len(same) > 1:
+        m = re.search(r"(\d{8})", folder)
+        if m:
+            return "%s · %s" % (name, m.group(1))
+    return name
+
+
+_EVENT_FROM_LABEL = None
+
+
+def event_from_label(raw):
+    """把界面上选的那行字（中文名 / 带日期 / 目录名）还原成配置里的目录名"""
+    global _EVENT_FROM_LABEL
+    s = str(raw or "").strip()
+    if not s:
+        return s
+    if _EVENT_FROM_LABEL is None:
+        m = {}
+        for f in EVENT_CHAPTERS:
+            m[f] = f
+            m[_event_label(f)] = f
+            # 同名活动只留第一个，避免「飓风与雾霭回廊」这种名字指向不明；
+            # 真要区分，下拉里给的是带日期的那一行
+            m.setdefault(EVENT_NAMES.get(f, f), f)
+        m[EVENT_NAMES.get("campaign_main", "主线图")] = "campaign_main"
+        m["campaign_main"] = "campaign_main"
+        _EVENT_FROM_LABEL = m
+    return _EVENT_FROM_LABEL.get(s, s)
+
+
+def event_label_list(with_main=False):
+    """活动名下拉的候选（给界面看的中文行），最新的排最前"""
+    out = [_event_label(f) for f in EVENT_CHAPTERS]
+    if with_main:
+        out.append(EVENT_NAMES.get("campaign_main", "主线图"))
+    return out
+
+
+def _is_event_field(path):
+    """只有活动块（Event / Event2 / 刷红尖尖）的 Campaign.Event 才换中文名"""
+    return path.endswith(".Campaign.Event") and path.split(".")[0] in (
+        "Event", "Event2", "GemsFarming")
+
+
 # 活动图关卡名的排序，按玩家习惯：A → B → C → D → T → HT → TS → SP
 _STAGE_PREFIX_ORDER = {"a": 1, "b": 2, "c": 3, "d": 4, "t": 5, "ht": 6, "ts": 7, "sp": 8}
 
@@ -271,8 +387,9 @@ def options_for(d, path, options):
     if options == "CHAPTER":
         return CHAPTERS
     if options == "EVENTS":
-        # 活动在前（最常用），campaign_main 放最后 —— 它表示「这个任务去跑主线」
-        return EVENT_CHAPTERS + ["campaign_main"]
+        # 活动在前（最常用），主线图放最后 —— 它表示「这个任务去跑主线」。
+        # 给的是中文名，跟 PC 端 WebUI 的下拉一致；写回去时由 event_from_label 还原目录名。
+        return event_label_list(with_main=True)
     if options == "EVENT_STAGE":
         # 取不到当前活动（比如 Event 块结构变了）就退回主线列表，不给空数组，
         # 空数组会让 APP 弹一个没有任何选项的选择框，看着像坏了
@@ -302,6 +419,10 @@ def common(d):
             continue
         item = {"group": group, "name": name, "path": path,
                 "value": val, "type": type(val).__name__}
+        # 活动名一律显示中文（跟 PC 端 WebUI 一样），目录名留在 raw 里备查
+        if _is_event_field(path) and isinstance(val, str):
+            item["raw"] = val
+            item["value"] = _event_label(val)
         o = options_for(d, path, opts)
         if o:
             item["options"] = o
@@ -528,7 +649,8 @@ def dump_options(block, path, d=None):
             return _scan_event_stages(event) or CHAPTERS
         return None
     if path == "Campaign.Event":
-        return EVENT_CHAPTERS + ["campaign_main"]
+        # 「按任务块浏览」里也是中文名，点一下选的还是同一个目录
+        return event_label_list(with_main=True)
     return DUMP_OPTIONS.get(path)
 
 
@@ -672,14 +794,15 @@ def check_stage(d, path, raw):
     stages = _scan_event_stages(event)
     if not stages:
         die("找不到活动 %s 的关卡，活动名对吗？可用活动：%s"
-            % (event, ", ".join(EVENT_CHAPTERS) or "（没有扫到任何活动目录）"))
+            % (event, ", ".join(event_label_list()) or "（没有扫到任何活动目录）"))
     # B-1 / b.1 这种写法 ALAS 自己会归一成 b1，这里一起归一后再比对
     norm = re.sub(r"[-\s.]", "", name)
     if norm not in stages:
         if event == "campaign_main":
             die("%s 是主线任务，只认 16-4 这种章节号；活动图请改「活动图」分组里的"
                 "打哪一关（那条会跟着活动动态列关卡）" % block)
-        die("活动 %s 里没有 %s。它支持：%s" % (event, raw, ", ".join(stages)))
+        die("活动「%s」里没有 %s。它支持：%s"
+            % (_event_label(event), raw, ", ".join(stages)))
 
 
 def fix_stage_on_event_change(d, path, raw):
@@ -698,7 +821,7 @@ def fix_stage_on_event_change(d, path, raw):
     stages = _scan_event_stages(str(raw).strip())
     if not stages:
         die("找不到活动 %s 的关卡，活动名对吗？可用活动：%s"
-            % (raw, ", ".join(EVENT_CHAPTERS)))
+            % (raw, ", ".join(event_label_list())))
     cur = safe_get(d, block + ".Campaign.Name")
     cur_s = str(cur).strip().upper().replace(" ", "")
     if cur_s in stages:
@@ -707,7 +830,8 @@ def fix_stage_on_event_change(d, path, raw):
     if block not in d or "Campaign" not in d[block]:
         return None
     d[block]["Campaign"]["Name"] = new
-    return "%s 换到 %s 后没有 %s，已自动改成 %s" % (block, raw, cur, new)
+    return "%s 换到「%s」后没有 %s，已自动改成 %s" % (
+        block, _event_label(str(raw).strip()), cur, new)
 
 
 def main():
@@ -740,6 +864,11 @@ def main():
         out = []
         for k, v in items:
             row = {"path": k, "value": v}
+            # 活动名在这里也换成中文，APP 显示「飓风与雾霭回廊」而不是目录名
+            if k == "Campaign.Event" and blk in ("Event", "Event2", "GemsFarming") \
+                    and isinstance(v, str):
+                row["raw"] = v
+                row["value"] = _event_label(v)
             zh = leaf_zh(k)
             if zh:
                 row["zh"] = zh
@@ -769,6 +898,60 @@ def main():
             "enable": safe_get(d, "Main.Scheduler.Enable"),
             "mode": safe_get(d, "Main.Campaign.Mode"),
         }
+        # 首页还要一张「活动图」卡：当前是哪张活动、打这张活动的哪一关。
+        # 一起带回来，APP 打开就是最终状态，不用为它再起一遍 proot。
+        ev = safe_get(d, "Event.Campaign.Event") or ""
+        out.update({
+            "event": ev,
+            "event_name": _event_label(ev),
+            "event_stage": safe_get(d, "Event.Campaign.Name"),
+            "event_stages": _scan_event_stages(ev),
+            "event_run_count": safe_get(d, "Event.StopCondition.RunCount"),
+            "event_oil_limit": safe_get(d, "Event.StopCondition.OilLimit"),
+            "event_stop_cond": safe_get(d, "Event.StopCondition.MapAchievement"),
+            "event_enable": safe_get(d, "Event.Scheduler.Enable"),
+            "events": [{"id": f, "name": _event_label(f)} for f in EVENT_CHAPTERS],
+        })
+        print(json.dumps(out, ensure_ascii=False, default=str))
+        return 0
+
+    if op == "eventinfo":
+        # 换活动之后关卡列表会整套变（A1~D3 ↔ T1~T6），APP 必须重新问一次。
+        # 顺带把活动候选一起给回去，换活动的下拉不用再多跑一次 proot。
+        ev = safe_get(d, "Event.Campaign.Event") or ""
+        print(json.dumps({
+            "event": ev,
+            "event_name": _event_label(ev),
+            "event_stage": safe_get(d, "Event.Campaign.Name"),
+            "event_stages": _scan_event_stages(ev),
+            "run_count": safe_get(d, "Event.StopCondition.RunCount"),
+            "stop_cond": safe_get(d, "Event.StopCondition.MapAchievement"),
+            "enable": safe_get(d, "Event.Scheduler.Enable"),
+            "events": [{"id": f, "name": _event_label(f)} for f in EVENT_CHAPTERS],
+        }, ensure_ascii=False, default=str))
+        return 0
+
+    if op == "setevent":
+        # 换活动是一次原子操作：写活动名 + 把对不上的关卡自动修成新活动的第一张图，
+        # 再把这套新的关卡列表一起返回。分两次调用要起两遍 proot（十几秒），
+        # 而且中间那一小会儿配置是「活动对不上关卡」的必挂状态。
+        if len(sys.argv) < 3:
+            die("用法: setevent <活动中文名|目录名>")
+        ev = event_from_label(" ".join(sys.argv[2:]))
+        stages = _scan_event_stages(ev)
+        if not stages:
+            die("没有这个活动：%s。可用的前几个：%s"
+                % (ev, ", ".join(event_label_list()[:8])))
+        path = "Event.Campaign.Event"
+        old, val = set_path(d, path, ev)
+        note = fix_stage_on_event_change(d, path, val)
+        write(d)
+        out = {"ok": True, "event": val, "event_name": _event_label(val),
+               "old": old,
+               "event_stage": safe_get(d, "Event.Campaign.Name"),
+               "event_stages": stages}
+        if note:
+            out["note"] = note
         print(json.dumps(out, ensure_ascii=False, default=str))
         return 0
 
@@ -781,6 +964,10 @@ def main():
         # normalize_time 写成当前时间。别的字段留空是没有意义的，仍然报错。
         if not raw.strip() and not path.endswith("NextRun"):
             die("用法: set <Dotted.Path> <value>")
+        # 活动名可能是界面上那行中文（飓风与雾霭回廊 · 20261022），
+        # 写进配置前统一还原成目录名，配置里只存 event_20261022_cn 这种
+        if _is_event_field(path):
+            raw = event_from_label(raw)
         check_stage(d, path, raw)
         old, val = set_path(d, path, raw)
         note = fix_stage_on_event_change(d, path, val)
