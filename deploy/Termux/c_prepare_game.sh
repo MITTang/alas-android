@@ -87,10 +87,20 @@ if d.get('Enable'):
 PY
 
 echo "[3/5] 唤醒屏幕"
-A shell input keyevent KEYCODE_WAKEUP >/dev/null 2>&1 || true
-sleep 1
-A shell input swipe 540 2000 540 600 300 >/dev/null 2>&1 || true
-sleep 1
+# 2026-12-25：原来不管屏幕什么状态都 keyevent + sleep 1 + swipe + sleep 1（2.6s）。
+# 先看一眼：已经亮屏且没锁屏（MIUI 正常挂机时的状态）就直接跳过，省 ~2.2s。
+# 熄屏 / 有锁屏时才走原来的唤醒+上滑（注意：设了数字密码的话上滑解不开，只能靠指纹/密码）。
+_awake=$(A shell dumpsys power 2>/dev/null | tr -d '\r' | grep -m1 -o 'mWakefulness=[A-Za-z]*' | cut -d= -f2)
+_kg=$(A shell dumpsys window policy 2>/dev/null | tr -d '\r' | sed -n '/KeyguardServiceDelegate/,+2p' | grep -m1 -o 'showing=[a-z]*' | cut -d= -f2)
+if [ "$_awake" = "Awake" ] && [ "$_kg" = "false" ]; then
+    echo "    已亮屏且未锁屏，跳过"
+else
+    echo "    当前 wakefulness=${_awake:-?} keyguard=${_kg:-?}，执行唤醒+上滑"
+    A shell input keyevent KEYCODE_WAKEUP >/dev/null 2>&1 || true
+    sleep 1
+    A shell input swipe 540 2000 540 600 300 >/dev/null 2>&1 || true
+    sleep 1
+fi
 
 echo "[4/5] 启动碧蓝航线并等横屏（最多 40 秒）"
 A shell am start -n "$GAME_ACT" 2>&1 | tr -d '\r' | sed 's/^/    /'
@@ -105,23 +115,14 @@ for i in $(seq 1 20); do
     sleep 2
 done
 [ "$landed" = "no" ] && echo "    警告：40 秒内还是竖屏，cur=$(cur_size)"
-echo "    等画面加载 ${WAIT_LOAD} 秒"
-sleep "$WAIT_LOAD"
-
-echo "[5/5] 校验 ALAS 拿到的截图"
+# 2026-12-25：原来是固定 `sleep $WAIT_LOAD`（25s）等游戏加载。
+# 实测：热启动（游戏还在后台/停在登录页）<1s 就能接手；冷启动实测 18~35s 才出
+# LOGIN_CHECK 登录页 —— 固定 25s 热启动白等 25 秒，冷启动又可能不够。
+# 改成 c_wait_game_ready.py：用 ALAS 自己的模板轮询，识别到可接手画面立刻继续，
+# 超时（WAIT_LOAD，现为 45s）也照常往下走；顺带把截图尺寸校验（原 [5/5]）一起做了。
+echo "    等画面就绪 + 校验截图尺寸（最多 ${WAIT_LOAD} 秒，识别到立刻继续）"
 cd "$ALAS_DIR" || exit 1
-python3.10 -c "
-import sys, subprocess, numpy as np, cv2
-raw = subprocess.check_output(['/usr/bin/adb', '-s', '127.0.0.1:5555', 'exec-out', 'screencap', '-p'])
-img = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
-h, w = img.shape[:2]
-print('    截图 h,w =', (h, w))
-if (w, h) == (1280, 720):
-    print('    OK：1280x720，正是 ALAS 要的尺寸')
-    sys.exit(0)
-print('    !!! 不是 1280x720，实际', (w, h))
-sys.exit(3)
-"
+python3.10 deploy/Termux/c_wait_game_ready.py "$WAIT_LOAD"
 rc=$?
 
 echo ""

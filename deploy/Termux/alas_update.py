@@ -51,6 +51,10 @@ KEEP = [
     "module/device/screen_adapt.py",
     "module/device/screenshot.py",
     "module/webui/fastapi.py",
+    # OCR 走 RapidOCR 的替身层：models.py 被覆盖回 AlOcr(cnocr→mxnet) 会直接 OSError，
+    # 所有要 OCR 的任务全部挂掉（2026-12-25 被上游 53172f7 覆盖过一次，真机撞上）
+    "module/ocr/models.py",
+    "module/ocr/rapid_ocr.py",
 ]
 
 

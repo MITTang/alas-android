@@ -78,7 +78,16 @@ stop_alas() {
     "$PKILL" -f "gui.py" 2>/dev/null && echo "    已停 gui.py"
     "$PKILL" -f "ubuntu-base-22.04-base-arm64" 2>/dev/null && echo "    已停 proot"
     "$PKILL" -f "30-start-alas.sh" 2>/dev/null && echo "    已停 entry"
-    sleep 2
+    # 2026-12-25：原来固定 sleep 2，不管杀没杀干净都白等 2 秒。
+    # 改成每 0.15 秒查一次，进程都没了就立刻往下走，最多等 2 秒。
+    local _i
+    for _i in 1 2 3 4 5 6 7 8 9 10 11 12 13; do
+        if [ "$("$PGREP" -f 'ubuntu-base-22.04-base-arm64' 2>/dev/null | wc -l | tr -d ' ')" = "0" ] \
+           && [ "$("$PGREP" -f '/root/AzurLaneAutoScript' 2>/dev/null | wc -l | tr -d ' ')" = "0" ]; then
+            break
+        fi
+        sleep 0.15
+    done
     # 兜底：proot 收到 SIGTERM 后，容器内的 python 偶尔会残留成孤儿（实测留过 1 个）。
     # 这里用容器内的绝对路径 "/root/AzurLaneAutoScript" 做匹配 —— 宿主机上的命令行
     # （包括执行本脚本的那个 bash）都走 /data/data/... 路径，不含这个串，不会误杀自己。
@@ -189,16 +198,26 @@ if [ "$MODE" = "daemon" ]; then
         nohup "${START_CMD[@]}" > "$LOG" 2>&1 &
     fi
     echo "    launched pid=$!  日志：$LOG"
-    sleep 12
-    echo "    proot 存活：$("$PGREP" -f 'ubuntu-base-22.04-base-arm64' | tr '\n' ' ')"
-    # 等一会儿再判：alas.py 要连模拟器、读配置、进循环，比 gui.py 起 WebUI 慢。
-    for i in $(seq 1 6); do
-        sleep 10
+    # 2026-12-25：原来是 `sleep 12` + 每 10 秒查一次日志（最坏 72 秒才出结论）。
+    # 实测「Start scheduler loop」在 proot 起来后 ~8 秒就写进日志了，但旧写法要等到
+    # 下一个 10 秒轮询点才发现 —— 白等 10~17 秒。
+    # 现在每 0.3 秒看一次：一出现就返回；proot 中途挂了也能立刻发现。
+    READY=no
+    _i=0
+    while [ "$_i" -lt 200 ]; do        # 上限 200 × 0.3s = 60s
         if grep -q "Start scheduler loop" "$LOG" 2>/dev/null; then
+            READY=yes
             break
         fi
+        if [ "$_i" -ge 3 ] && ! "$PGREP" -f 'ubuntu-base-22.04-base-arm64' >/dev/null 2>&1; then
+            echo "    !!! proot 已经退出，看日志：tail -40 $LOG" >&2
+            break
+        fi
+        sleep 0.3
+        _i=$((_i + 1))
     done
-    if grep -q "Start scheduler loop" "$LOG" 2>/dev/null; then
+    echo "    proot 存活：$("$PGREP" -f 'ubuntu-base-22.04-base-arm64' | tr '\n' ' ')"
+    if [ "$READY" = "yes" ]; then
         echo "    调度器：已进入调度循环（gate 掉 gui.py，跑的是 alas.py）"
     else
         echo "    !!! 调度器没进循环，看日志：tail -40 $LOG" >&2

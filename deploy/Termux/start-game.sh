@@ -28,7 +28,9 @@ export PATH="$PREFIX/bin:/system/bin:/system/xbin${PATH:+:$PATH}"
 
 SELF_DIR=$(cd "$(dirname "$0")" && pwd)
 CT="/root/AzurLaneAutoScript/deploy/Termux"
-WAIT_LOAD="${WAIT_LOAD:-25}"
+# 2026-12-25：25 → 45。这不再是一段固定 sleep，而是「等游戏出现可接手画面」的上限：
+# 识别到（热启动 <1s、冷启动 18~35s）立刻继续，只有一直认不出来才等满。
+WAIT_LOAD="${WAIT_LOAD:-45}"
 MODE="${1:-all}"
 
 case "$MODE" in
@@ -86,8 +88,10 @@ bash "$SELF_DIR/run-alas.sh" stop >/dev/null 2>&1 || true
 
 echo ""
 echo "[3/3] 启动 ALAS"
+# 2026-12-25：原来这里还有一句 `sleep 12`。但 run-alas.sh daemon 已经在日志里
+# 等到「Start scheduler loop」才返回（调度器真的进循环了），再 sleep 12 纯属白等，
+# APP 点「开始」的「启动中」也因此多卡 12 秒。删掉。
 bash "$SELF_DIR/run-alas.sh" daemon
-sleep 12
 echo ""
 bash "$SELF_DIR/run-alas.sh" status
 echo ""
