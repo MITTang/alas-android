@@ -49,21 +49,43 @@ from module.handler.assets import (LOGIN_ANNOUNCE, LOGIN_ANNOUNCE_2, LOGIN_CHECK
 from module.ui.assets import GOTO_MAIN
 from module.ui.page import page_main, page_main_white
 
-# (标签, Button, offset)  offset 与 ALAS ui_get_current_page 里用的一致
+# (标签, Button, offset)
+# offset 用 (30, 30) 而不是默认的 30 —— 默认 30 展开是 (±3, ±30)：横向只允许偏 3 像素。
+# 实测手机上 GOTO_MAIN 图标比模板 area(1230,17) 偏左 14px（在 1216,18），横向 ±3 直接漏判，
+# 任务页/其它带 HOME 按钮的页面探针 45s 超时；ALAS 自己点 GOTO_MAIN 也是用 offset=(30, 30)。
 CANDIDATES = [
-    ('登录页(PRESS TO START)', LOGIN_CHECK, 30),
-    ('主界面', page_main.check_button, 30),
-    ('主界面(白)', page_main_white.check_button, 30),
-    ('带 HOME 按钮的页面', GOTO_MAIN, 30),
-    ('登录公告弹窗', LOGIN_ANNOUNCE, 30),
-    ('登录公告弹窗2', LOGIN_ANNOUNCE_2, 30),
-    ('回归签到', LOGIN_RETURN_SIGN, 30),
+    ('登录页(PRESS TO START)', LOGIN_CHECK, (30, 30)),
+    ('主界面', page_main.check_button, (30, 30)),
+    ('主界面(白)', page_main_white.check_button, (30, 30)),
+    ('带 HOME 按钮的页面', GOTO_MAIN, (30, 30)),
+    ('登录公告弹窗', LOGIN_ANNOUNCE, (30, 30)),
+    ('登录公告弹窗2', LOGIN_ANNOUNCE_2, (30, 30)),
+    ('回归签到', LOGIN_RETURN_SIGN, (30, 30)),
 ]
 
 
 def grab():
-    raw = subprocess.check_output([ADB, '-s', SERIAL, 'exec-out', 'screencap', '-p'])
-    return cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
+    raw = subprocess.check_output(
+        [ADB, '-s', SERIAL, 'exec-out', 'screencap', '-p'],
+        stderr=subprocess.DEVNULL, timeout=15)
+    if not raw:
+        raise RuntimeError('screencap 返回空')
+    img = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
+    if img is None:
+        raise RuntimeError(f'screencap 解不出图片（{len(raw)} 字节）')
+    return img
+
+
+def heal_adb():
+    """容器里的 adb server 属于启动它的那个 proot 会话：旧 ALAS 的会话一退出（被清理或自己退出），
+    server 跟着没，后面 adb 客户端会另起一个但不认识 127.0.0.1:5555 → 所有截图 device not found。
+    实测 2026-12-25 冷启动复测踩到：探针第 10 次起全挂。这里失败即重起 server + connect。"""
+    for cmd in (['start-server'], ['connect', SERIAL]):
+        try:
+            subprocess.run([ADB] + cmd, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=20)
+        except Exception:
+            pass
 
 
 def main():
@@ -83,8 +105,10 @@ def main():
         attempt += 1
         try:
             img = grab()
-        except Exception as e:  # adb 偶发失败不致命，下一轮再试
-            print(f'    截图失败（第 {attempt} 次）：{e}')
+        except Exception as e:  # adb 偶发失败不致命，重连后下一轮再试
+            if attempt == 1 or attempt % 10 == 0:
+                print(f'    截图失败（第 {attempt} 次），重连 adb：{e}', flush=True)
+            heal_adb()
             img = None
         if img is not None:
             for label, btn, offset in CANDIDATES:
@@ -97,23 +121,28 @@ def main():
         if hit or time.time() >= deadline:
             break
         if attempt % 10 == 0:
-            print(f'    …第 {attempt} 次探测（已等 {time.time() - t0:.1f}s）还没认出可接手画面')
+            print(f'    …第 {attempt} 次探测（已等 {time.time() - t0:.1f}s）还没认出可接手画面', flush=True)
         time.sleep(0.4)
 
     el = time.time() - t0
     if hit:
-        print(f'    画面已就绪：{hit}（第 {attempt} 次探测，用时 {el:.1f}s，没死等 {TIMEOUT:.0f}s）')
+        print(f'    画面已就绪：{hit}（第 {attempt} 次探测，用时 {el:.1f}s，没死等 {TIMEOUT:.0f}s）', flush=True)
     else:
-        print(f'    等了 {el:.1f}s 没认出可接手画面（超时），照常往下走，交给 ALAS 自己识别')
+        print(f'    等了 {el:.1f}s 没认出可接手画面（超时），照常往下走，交给 ALAS 自己识别', flush=True)
 
     if img is None:
-        img = grab()
+        heal_adb()
+        try:
+            img = grab()
+        except Exception as e:
+            print(f'    !!! 截图失败：{e}', flush=True)
+            return 3
     h, w = img.shape[:2]
     print('    截图 h,w =', (h, w))
     if (w, h) == (1280, 720):
-        print('    OK：1280x720，正是 ALAS 要的尺寸')
+        print('    OK：1280x720，正是 ALAS 要的尺寸', flush=True)
         return 0
-    print('    !!! 不是 1280x720，实际', (w, h))
+    print('    !!! 不是 1280x720，实际', (w, h), flush=True)
     return 3
 
 
